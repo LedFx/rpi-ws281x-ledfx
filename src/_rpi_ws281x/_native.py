@@ -124,6 +124,10 @@ class NativeStrip:
         """Release the hardware. The LED memory stays."""
         self._library.rpiws_fini(self._strip)
 
+    def address(self, channel: int) -> int | None:
+        """Where the LED memory of a channel is."""
+        return self._library.rpiws_leds(self._strip, channel)
+
     def leds(self, channel: int) -> memoryview:
         """The LED memory of a channel, one 0xWWRRGGBB item for each LED."""
         if not 0 <= channel < _CHANNELS:
