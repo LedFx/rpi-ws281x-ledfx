@@ -10,6 +10,7 @@ submodule `ext/rpi_ws281x` and never patched.
 | What | How | Who acts |
 | --- | --- | --- |
 | GitHub Actions, uv.lock, Python deps, prek hooks | Renovate, from the org preset `github>LedFx/renovate-config`. Non-majors automerge on green CI after 14 days; majors wait 30 days and need a person. | Renovate; majors reviewed by a maintainer |
+| release-ci (wheel plan, publication) | Renovate offers each release at once, never automerged. All pins in `build.yml` name the same commit, v0.5.0 or newer: older ones refuse `py3-none` platform wheels. | Maintainer reviews |
 | C library | Renovate's git-submodules manager on `ext/rpi_ws281x`, which follows `master` by commit. Never automerged (see below). | Maintainer reviews |
 | Upstream fork | Renovate bumps the marker below when `rpi-ws281x/rpi-ws281x-python` moves. The PR is the prompt to review upstream. Never automerged. | Maintainer reviews |
 | New Python releases | Nothing to rebuild: the `py3-none` wheels already install on new versions. Add the version to `[tool.cibuildwheel] build` so CI tests the same wheel on it. | Maintainer |
