@@ -98,9 +98,14 @@ cache-keys = [
 [tool.ruff]
 target-version = "py311"
 
+[tool.ruff.lint]
+# The classic defaults (pyflakes and the pycodestyle errors), so upstream's
+# code is not rewritten for style.
+select = ["E4", "E7", "E9", "F"]
+
 [tool.ruff.format]
 # Upstream's examples stay as they are.
-exclude = ["examples"]
+exclude = ["examples/*"]
 
 
 [[tool.release-ci.targets]]

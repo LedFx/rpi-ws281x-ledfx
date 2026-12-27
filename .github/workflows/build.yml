@@ -1,0 +1,369 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  # Weekly run: wheel tests install the newest NumPy/pytest, so this catches
+  # dependency drift between releases.
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Never cancel main or tag runs: tags publish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    name: Plan native wheels
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.wheels.outputs.matrix }}
+      wheel-plan: ${{ steps.wheels.outputs.wheel-plan }}
+      version_only: ${{ steps.version_scope.outputs.version-only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # version-scope diffs PRs against origin/main: merge refs carry no
+          # parents without full history.
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - id: wheels
+        uses: LedFx/release-ci/actions/plan@f95668c5d2394bf64c8084575a1596527c96ac23 # v0.4.4
+      - id: version_scope
+        uses: LedFx/release-ci/actions/version-scope@f95668c5d2394bf64c8084575a1596527c96ac23 # v0.4.4
+        with:
+          package-name: rpi-ws281x-ledfx
+          versioned-manifests: |
+            pyproject.toml
+            uv.lock
+      # The one guard for every publish path: a tag must carry the version of
+      # pyproject.toml. Anyone with write access can push a tag, and a tag can
+      # point at a commit that never went through a reviewed PR. Only publish
+      # from main.
+      - name: Check the release tag and version
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          version=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
+          # PR-controlled on PR runs.
+          if [[ ! "$version" =~ ^[0-9][0-9A-Za-z.+-]*$ ]]; then
+            echo "::error::Unexpected version string in pyproject.toml"
+            exit 1
+          fi
+          if [[ "$REF" == refs/tags/v* && "$REF" != "refs/tags/v$version" ]]; then
+            echo "::error::Tag ${REF#refs/tags/} does not match pyproject.toml version $version"
+            exit 1
+          fi
+          if [[ "$REF" == refs/tags/v* ]]; then
+            git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          fi
+
+  # Fast lint gate before any build spend: the prek hook set contributors run
+  # locally (`uv run prek run --all-files`), zizmor and actionlint included.
+  # autofix.ci runs in parallel and pushes fixes; its push re-runs this.
+  lint:
+    name: Lint (prek)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: uv run --frozen --only-group dev prek run --all-files --show-diff-on-failure
+      - name: Shared publication wiring contracts
+        run: python3 ci/test_shared_release.py
+
+  build_wheels:
+    needs: [plan, lint]
+    if: needs.plan.outputs.version_only != 'true'
+    timeout-minutes: 60
+    name: Build wheels on ${{ matrix.runner }} ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        if: matrix.arch == 'armv7l'
+        with:
+          platforms: arm
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: Build and test wheels
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+        run: >-
+          uv run --frozen --only-group wheel-build python -m cibuildwheel .
+          --config-file pyproject.toml --platform "$PLATFORM" --archs "$ARCH"
+          --output-dir wheelhouse
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cibw-wheels-${{ matrix.runner }}-${{ matrix.arch }}
+          path: ./wheelhouse/*.whl
+          if-no-files-found: error
+
+  build_sdist:
+    needs: [plan, lint]
+    if: needs.plan.outputs.version_only != 'true'
+    timeout-minutes: 30
+    name: Build and test source distribution
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false # output is published; don't restore a cache
+
+      # `uv build` builds the sdist, then a wheel *from* the sdist, so a file
+      # missing from MANIFEST.in fails here instead of on a user's machine.
+      - name: Build sdist and a wheel from it
+        run: uv build
+
+      - name: Check distribution metadata and README rendering
+        run: uvx twine check --strict dist/*
+
+      # Tests from the unpacked sdist, so they must ship in it too.
+      - name: Test the wheel built from the sdist
+        run: |
+          mkdir sdist
+          tar -xzf dist/*.tar.gz -C sdist --strip-components=1
+          for python in 3.11 3.14 3.14t 3.15t; do
+            uv venv -p "$python" "venv-$python"
+            uv pip install -p "venv-$python" dist/*.whl --group test
+            "venv-$python/bin/python" -m pytest sdist/tests
+          done
+
+      # piwheels and a Pi Zero build from the sdist. It must need only
+      # setuptools and a C compiler, so build it with no network at all.
+      - name: Build and test the sdist with networking disabled
+        run: |
+          python3 - <<'EOF'
+          import re
+          import tomllib
+
+          with open("pyproject.toml", "rb") as file:
+              config = tomllib.load(file)
+          requires = config["build-system"]["requires"]
+          names = [re.match(r"[\w.-]+", item)[0] for item in requires]
+          assert names == ["setuptools"], requires
+          assert not config["project"].get("dependencies")
+          with open("build-requires.txt", "w") as file:
+              file.write("\n".join(requires))
+          EOF
+          uv venv offline
+          uv pip install -p offline -r build-requires.txt --group test
+          # Ubuntu's AppArmor blocks unprivileged user namespaces by default.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          unshare -rn uv pip install -p offline --offline --no-cache --no-build-isolation --no-deps dist/*.tar.gz
+          offline/bin/python -m pytest sdist/tests
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cibw-sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  # A Pi Zero or Pi 1 is ARMv6, which gets no wheel. Alpine is the image used
+  # for it; its musl also checks that the sources build without glibc.
+  build_armv6l:
+    needs: [plan, build_sdist]
+    if: needs.plan.outputs.version_only != 'true'
+    timeout-minutes: 30
+    name: Build from source on ARMv6 (Pi Zero, Pi 1)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cibw-sdist
+          path: dist
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm
+      - name: Build, install and test the sdist
+        run: |
+          docker run --rm --platform linux/arm/v6 -v "$PWD/dist:/dist:ro" python:3.13-alpine sh -euxc '
+            apk add --no-cache gcc musl-dev linux-headers
+            pip install /dist/*.tar.gz pytest
+            mkdir /tmp/sdist
+            tar -xzf /dist/*.tar.gz -C /tmp/sdist --strip-components=1
+            pytest -p no:cacheprovider /tmp/sdist/tests
+          '
+
+  # The one check branch protection requires. Every gating job belongs in
+  # needs and in the script's list of what the plan runs; its name must never
+  # change.
+  #
+  # It compares each job with the plan, not only with "failure" and
+  # "cancelled": a job that no hosted runner took, or that was skipped because
+  # of one, must not pass.
+  ci-passed:
+    name: CI passed
+    if: always()
+    needs: [plan, lint, build_wheels, build_sdist, build_armv6l]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Fail unless every planned job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          report=$(jq -r '
+            .plan.outputs as $plan
+            | ($plan.version_only != "true") as $builds
+            | {
+                plan: true,
+                lint: true,
+                build_wheels: $builds,
+                build_sdist: $builds,
+                build_armv6l: $builds
+              } as $planned
+            | to_entries[]
+            | (if $planned[.key] == false then "skipped" else "success" end) as $want
+            | "\(if .value.result == $want then "ok" else "BAD" end) \(.key): \(.value.result), expected \($want)"
+          ' <<< "$NEEDS")
+          echo "$report"
+          if grep -q '^BAD' <<< "$report"; then
+            echo "::error::A job this run planned did not succeed."
+            exit 1
+          fi
+
+  publish-release:
+    name: Publish verified package release
+    needs: [plan, ci-passed]
+    if: github.repository == 'LedFx/rpi-ws281x-ledfx' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.ci-passed.result == 'success'
+    environment:
+      name: pypi
+      url: https://pypi.org/p/rpi-ws281x-ledfx/
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: release-publication
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cibw-*
+          merge-multiple: true
+          path: dist/
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+            pyproject.toml
+          sparse-checkout-cone-mode: false
+          path: release-tools
+      - name: Mint scoped publication token
+        id: release-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.AUTOMATION_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-attestations: write
+      - name: Freeze verified distributions and release identity
+        id: prepare
+        env:
+          GH_TOKEN: ${{ steps.release-token.outputs.token }}
+        uses: LedFx/release-ci/actions/release@f95668c5d2394bf64c8084575a1596527c96ac23 # v0.4.4
+        with:
+          phase: prepare
+          project: release-tools
+          dist: dist
+          snapshot: ${{ runner.temp }}/release-snapshot.json
+          wheel-plan: ${{ needs.plan.outputs.wheel-plan }}
+      - name: Attest the tested distributions
+        id: provenance
+        if: steps.prepare.outputs.already_published != 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ github.workspace }}/dist/*
+          create-storage-record: false
+          github-token: ${{ steps.release-token.outputs.token }}
+      - name: Recheck immutable inputs before PyPI upload
+        id: upload
+        env:
+          GH_TOKEN: ${{ steps.release-token.outputs.token }}
+        uses: LedFx/release-ci/actions/release@f95668c5d2394bf64c8084575a1596527c96ac23 # v0.4.4
+        with:
+          phase: check-upload
+          project: release-tools
+          dist: dist
+          snapshot: ${{ runner.temp }}/release-snapshot.json
+          wheel-plan: ${{ needs.plan.outputs.wheel-plan }}
+      - name: Stage verified distributions for PyPI
+        if: steps.upload.outputs.pypi_upload == 'true'
+        working-directory: ${{ github.workspace }}
+        run: |
+          mkdir pypi-dist
+          cp -- dist/* pypi-dist/
+      - name: Publish matching missing Python distributions
+        if: steps.upload.outputs.pypi_upload == 'true'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: pypi-dist/
+          skip-existing: true # Both preflights require matching remote SHA-256.
+      - name: Verify provenance and finalize existing GitHub draft
+        env:
+          GH_TOKEN: ${{ steps.release-token.outputs.token }}
+        uses: LedFx/release-ci/actions/release@f95668c5d2394bf64c8084575a1596527c96ac23 # v0.4.4
+        with:
+          phase: finalize
+          project: release-tools
+          dist: dist
+          snapshot: ${{ runner.temp }}/release-snapshot.json
+          wheel-plan: ${{ needs.plan.outputs.wheel-plan }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.prepare.outcome == 'success'
+        with:
+          name: release-provenance-${{ github.ref_name }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/release-snapshot.json
+            ${{ steps.provenance.outputs.bundle-path }}
+          if-no-files-found: error
