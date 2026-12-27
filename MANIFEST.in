@@ -1,4 +1,5 @@
 # What the build and the tests need from a source distribution.
+include LICENSES/rpi_ws281x-notices.txt
 include ext/rpi_ws281x/LICENSE ext/rpi_ws281x/*.c ext/rpi_ws281x/*.h
 graft src/shim
 graft tests

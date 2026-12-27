@@ -4,19 +4,56 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rpi-ws281x-ledfx"
+# Bumped by release-please (release-please-config.json); do not edit by hand.
 version = "5.0.0"
-description = "Userspace Raspberry Pi PWM/PCM/SPI library for SK6812 and WS281X LEDs."
+description = "Drive WS281x and SK6812 LEDs from a Raspberry Pi, with wheels for every Python 3.11+ (LedFx fork of rpi_ws281x)"
+readme = "README.md"
 requires-python = ">=3.11"
 license = "BSD-2-Clause AND BSD-3-Clause"
-license-files = ["LICENSE", "ext/rpi_ws281x/LICENSE"]
+license-files = [
+    "LICENSE",
+    "ext/rpi_ws281x/LICENSE",
+    "LICENSES/rpi_ws281x-notices.txt",
+]
 authors = [
     { name = "LedFx" },
     { name = "Jeremy Garff", email = "jer@jers.net" },
     { name = "Phil Howard", email = "phil@pimoroni.com" },
 ]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: Free Threading :: 3 - Stable",
+    "Topic :: System :: Hardware",
+]
+keywords = ["raspberry pi", "ws281x", "ws2812", "sk6812", "neopixel", "led"]
+
+[project.urls]
+Homepage = "https://github.com/LedFx/rpi-ws281x-ledfx"
+Source = "https://github.com/LedFx/rpi-ws281x-ledfx"
+Issues = "https://github.com/LedFx/rpi-ws281x-ledfx/issues"
+Upstream = "https://github.com/rpi-ws281x/rpi-ws281x-python"
+
+[project.entry-points.pyinstaller40]
+hook-dirs = "_rpi_ws281x._pyinstaller:get_hook_dirs"
 
 [dependency-groups]
-test = ["pytest"]
+wheel-build = ["cibuildwheel[uv]==4.3.5"]
+# NumPy has no armv7l wheels; the tests that use it skip without it.
+test = [
+    "pytest",
+    "numpy; platform_machine == 'x86_64' or platform_machine == 'aarch64'",
+]
+dev = [
+    "setuptools>=80",
+    # Lint tools, run by prek (.pre-commit-config.yaml) from this lock.
+    "prek>=0.5.3",
+    "ruff==0.17.6",
+    "actionlint-py==1.7.12.25",
+    "shellcheck-py==0.11.0.1",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -27,3 +64,52 @@ namespaces = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.cibuildwheel]
+build-frontend = "build[uv]"
+# Each platform gets one py3-none wheel: it is built with the first Python
+# here, then cibuildwheel reuses it and runs the tests with each of the others.
+build = [
+    "cp311-*",
+    "cp312-*",
+    "cp313-*",
+    "cp314-*",
+    "cp314t-*",
+    "cp315-*",
+    "cp315t-*",
+]
+# No musllinux wheels: Raspberry Pi OS uses glibc.
+skip = ["*-musllinux*"]
+test-groups = ["test"]
+test-command = "pytest {project}/tests"
+
+[tool.uv]
+# Match Renovate's 14-day minimumReleaseAge (LedFx/renovate-config), including
+# for lock file maintenance, which Renovate does not delay. For an urgent
+# security fix newer than this, add exclude-newer-package = { name = false }.
+exclude-newer = "14 days"
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "setup.py" },
+    { dir = "ext" },
+    { dir = "src" },
+]
+
+[tool.ruff]
+target-version = "py311"
+
+[tool.ruff.format]
+# Upstream's examples stay as they are.
+exclude = ["examples"]
+
+
+[[tool.release-ci.targets]]
+platform = "linux"
+arch = "aarch64"
+runner = "ubuntu-24.04-arm"
+
+# 32-bit Raspberry Pi OS (armhf), built under QEMU
+[[tool.release-ci.targets]]
+platform = "linux"
+arch = "armv7l"
+runner = "ubuntu-latest"
