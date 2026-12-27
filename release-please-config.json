@@ -1,0 +1,21 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "release-type": "python",
+  "include-component-in-tag": false,
+  "draft": true,
+  "force-tag-creation": true,
+  "bootstrap-sha": "50cc48bbb5d6ab2d205e58606892514a29571f5e",
+  "packages": {
+    ".": {
+      "package-name": "rpi-ws281x-ledfx",
+      "changelog-path": "CHANGELOG.md",
+      "extra-files": [
+        {
+          "type": "toml",
+          "path": "uv.lock",
+          "jsonpath": "$.package[?(@.name.value==='rpi-ws281x-ledfx')].version"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "github>LedFx/renovate-config"
+  ],
+  "forkProcessing": "enabled",
+  "git-submodules": {
+    "enabled": true
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Last-reviewed upstream fork commit. A bump PR means upstream moved: review it (see MAINTAINING.md).",
+      "managerFilePatterns": [
+        "/^MAINTAINING\\.md$/"
+      ],
+      "matchStrings": [
+        "upstream: (?<packageName>https://github\\.com/\\S+) (?<currentValue>\\S+)@(?<currentDigest>[0-9a-f]{40})"
+      ],
+      "depNameTemplate": "upstream rpi-ws281x-python",
+      "datasourceTemplate": "git-refs"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "The C library (ext/rpi_ws281x) changes the compiled wheel and the shim relies on its internals; upstream bumps need porting. A person reads these.",
+      "matchManagers": [
+        "git-submodules",
+        "custom.regex"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "Git commits carry no release timestamp; the preset's release-age wait would hold these forever.",
+      "matchManagers": [
+        "git-submodules",
+        "custom.regex"
+      ],
+      "minimumReleaseAge": null
+    }
+  ]
+}

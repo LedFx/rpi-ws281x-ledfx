@@ -1,0 +1,233 @@
+"""Consumer authority remains explicit around the pinned shared transaction."""
+
+import json
+import os
+import re
+import subprocess
+import textwrap
+import tomllib
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_release_workflow_preserves_identity_gates_and_same_run_artifacts() -> None:
+    workflow = (ROOT / ".github/workflows/build.yml").read_text()
+    job = workflow.split("\n  publish-release:\n", 1)[1]
+    for required in (
+        "needs: [plan, ci-passed]",
+        "github.repository == 'LedFx/rpi-ws281x-ledfx'",
+        "github.event_name == 'push'",
+        "startsWith(github.ref, 'refs/tags/v')",
+        "needs.ci-passed.result == 'success'",
+        "name: pypi",
+        "queue: max",
+        "cancel-in-progress: false",
+        "pattern: cibw-*",
+        "permission-contents: write",
+        "permission-attestations: write",
+    ):
+        assert required in job
+    assert "run-id:" not in job
+    assert workflow.count("id-token: write") == 1
+    pins = re.findall(
+        r"uses: LedFx/release-ci/actions/release@([0-9a-f]{40})(?:[ \t]+#.*)?[ \t]*$",
+        job,
+        re.MULTILINE,
+    )
+    assert len(pins) == 3 and len(set(pins)) == 1
+    assert job.count("uses: LedFx/release-ci/actions/release@") == 3
+    assert job.count("project: release-tools") == 3
+    assert job.count("wheel-plan: ${{ needs.plan.outputs.wheel-plan }}") == 3
+    planning = re.findall(
+        r"uses: LedFx/release-ci/actions/plan@([0-9a-f]{40})(?:[ \t]+#.*)?[ \t]*$",
+        workflow,
+        re.MULTILINE,
+    )
+    assert planning == [pins[0]]
+    every_pin = re.findall(
+        r"uses: LedFx/release-ci/actions/\S+@([0-9a-f]{40})", workflow
+    )
+    assert set(every_pin) == {pins[0]}
+    assert "sparse-checkout-cone-mode: false" in job
+    assert "pyproject.toml" in job
+    assert "policy:" not in workflow
+    assert (
+        "uv run --frozen --only-group wheel-build python -m cibuildwheel ." in workflow
+    )
+    assert (
+        '--config-file pyproject.toml --platform "$PLATFORM" --archs "$ARCH"'
+        in workflow
+    )
+    assert "uses: pypa/cibuildwheel@" not in workflow
+    assert (
+        job.index("phase: prepare")
+        < job.index("uses: actions/attest@")
+        < job.index("phase: check-upload")
+        < job.index("uses: pypa/gh-action-pypi-publish@")
+        < job.index("phase: finalize")
+    )
+    assert "bundle-path" in job and "release-snapshot.json" in job
+    assert "softprops" not in workflow and "--clobber" not in workflow
+    # A tag can point at a commit that never went through a reviewed PR.
+    assert 'git merge-base --is-ancestor "$GITHUB_SHA" origin/main' in _job(
+        workflow, "plan"
+    )
+
+
+def test_pyproject_keeps_native_portable_matrix() -> None:
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    rows = config["tool"]["release-ci"]["targets"]
+    assert rows and len({(row["platform"], row["arch"]) for row in rows}) == len(rows)
+    assert all({"runner", "platform", "arch"} <= set(row) for row in rows)
+    dependencies = config["dependency-groups"]["wheel-build"]
+    assert len(dependencies) == 1
+    assert re.fullmatch(
+        r"cibuildwheel(?:\[uv\])?==[0-9]+\.[0-9]+\.[0-9]+", dependencies[0]
+    )
+    assert config["project"]["name"] == "rpi-ws281x-ledfx"
+    assert set(config["tool"]["release-ci"]) == {"targets"}
+    assert not (ROOT / ".github/release-policy.json").exists()
+    assert {(row["platform"], row["arch"]) for row in rows} == {
+        ("linux", "aarch64"),
+        ("linux", "armv7l"),
+    }
+    workflow = (ROOT / ".github/workflows/build.yml").read_text()
+    assert "if: matrix.arch == 'armv7l'" in workflow
+    assert "platforms: arm" in workflow
+    assert "path: dist/*.tar.gz" in workflow
+    # Every job that compiles from the checkout needs the C library.
+    for name in ("build_wheels", "build_sdist"):
+        assert "submodules: true" in _job(workflow, name)
+
+
+def _job(workflow: str, name: str) -> str:
+    body = workflow.split(f"\n  {name}:\n", 1)[1]
+    return re.split(r"(?m)^  (?=\S)", body, maxsplit=1)[0]
+
+
+def test_upload_sidecars_leave_frozen_inputs_unchanged(tmp_path: Path) -> None:
+    workflow = (ROOT / ".github/workflows/build.yml").read_text()
+    match = re.search(
+        r"(?m)^      - name: Stage verified distributions for PyPI\n"
+        r"(?:(?:^        .*\n)|(?:^\n))*?^        run: \|\n"
+        r"((?:^          .*\n|^\n)+)",
+        workflow,
+    )
+    assert match is not None, "The uploader needs a separate verified input copy"
+    stage = workflow.split("      - name: Stage verified distributions for PyPI\n", 1)[
+        1
+    ].split("\n      - ", 1)[0]
+    assert "if: steps.upload.outputs.pypi_upload == 'true'" in stage
+    assert "working-directory: ${{ github.workspace }}" in stage
+    assert workflow.index("phase: check-upload") < workflow.index(
+        "Stage verified distributions for PyPI"
+    )
+    uploader = workflow.split("uses: pypa/gh-action-pypi-publish@", 1)[1].split(
+        "\n      - ", 1
+    )[0]
+    assert "packages-dir: pypi-dist/" in uploader
+    script = textwrap.dedent(match.group(1))
+    original = tmp_path / "dist"
+    original.mkdir()
+    frozen = {
+        "example-1.0-py3-none-any.whl": b"tested wheel",
+        "example-1.0.tar.gz": b"tested sdist",
+    }
+    for name, data in frozen.items():
+        (original / name).write_bytes(data)
+    result = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", script],
+        cwd=tmp_path,
+        env={**os.environ, "GITHUB_WORKSPACE": str(tmp_path)},
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    staging = tmp_path / "pypi-dist"
+    assert {p.name: p.read_bytes() for p in staging.iterdir()} == frozen
+    for name in frozen:
+        (staging / (name + ".publish.attestation")).write_bytes(
+            b"generated PyPI sidecar"
+        )
+    assert {p.name: p.read_bytes() for p in original.iterdir()} == frozen
+    before_retry = {p.name: p.read_bytes() for p in staging.iterdir()}
+    retry = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", script],
+        cwd=tmp_path,
+        env={**os.environ, "GITHUB_WORKSPACE": str(tmp_path)},
+        capture_output=True,
+        check=False,
+    )
+    assert retry.returncode != 0
+    assert {p.name: p.read_bytes() for p in staging.iterdir()} == before_retry
+    assert {p.name: p.read_bytes() for p in original.iterdir()} == frozen
+
+
+def _ci_passed(plan: dict[str, str], results: dict[str, str]) -> tuple[bool, str]:
+    """Run the CI passed step on the given job results."""
+    workflow = (ROOT / ".github/workflows/build.yml").read_text()
+    job = _job(workflow, "ci-passed")
+    match = re.search(r"(?m)^        run: \|\n((?:^          .*\n|^\n)+)", job)
+    assert match is not None, "CI passed needs a script"
+    listed = re.search(r"(?m)^    needs: \[(.+)\]$", job)
+    assert listed is not None
+    needs = {
+        name: {"result": results[name], "outputs": plan if name == "plan" else {}}
+        for name in listed.group(1).split(", ")
+    }
+    done = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", textwrap.dedent(match.group(1))],
+        env={**os.environ, "NEEDS": json.dumps(needs)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return done.returncode == 0, done.stdout + done.stderr
+
+
+def test_ci_passed_needs_every_planned_job_to_succeed() -> None:
+    builds = ("build_wheels", "build_sdist", "build_armv6l")
+    full = dict.fromkeys(("plan", "lint", *builds), "success")
+    # Every job but the gate itself and the publisher gates a merge.
+    workflow = (ROOT / ".github/workflows/build.yml").read_text()
+    jobs = re.findall(r"(?m)^  ([\w-]+):$", workflow.split("\njobs:\n", 1)[1])
+    assert set(jobs) - {"ci-passed", "publish-release"} == set(full)
+    listed = re.search(r"(?m)^    needs: \[(.+)\]$", _job(workflow, "ci-passed"))
+    assert listed is not None
+    assert set(listed.group(1).split(", ")) == set(full)
+
+    everything = {"version_only": ""}
+    release_bump = {**full, **dict.fromkeys(builds, "skipped")}
+    for plan, results in (
+        (everything, full),
+        ({"version_only": "true"}, release_bump),
+    ):
+        passed, output = _ci_passed(plan, results)
+        assert passed, output
+
+    # A job that never ran is not a pass, such as when no hosted runner took it.
+    for name in full:
+        for result in ("skipped", "", "failure", "cancelled"):
+            passed, output = _ci_passed(everything, {**full, name: result})
+            assert not passed, output
+    for result in ("skipped", "failure"):
+        passed, output = _ci_passed(
+            {"version_only": "true"}, {**release_bump, "lint": result}
+        )
+        assert not passed, output
+    # A failed plan has no outputs, so everything looks planned.
+    passed, output = _ci_passed(
+        {}, {**dict.fromkeys(full, "skipped"), "plan": "failure"}
+    )
+    assert not passed, output
+
+
+if __name__ == "__main__":
+    test_release_workflow_preserves_identity_gates_and_same_run_artifacts()
+    test_pyproject_keeps_native_portable_matrix()
+    with TemporaryDirectory() as directory:
+        test_upload_sidecars_leave_frozen_inputs_unchanged(Path(directory))
+    test_ci_passed_needs_every_planned_job_to_succeed()
+    print("4 shared publication contracts passed")
