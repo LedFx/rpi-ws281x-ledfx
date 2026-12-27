@@ -160,10 +160,10 @@ With uv alone:
 
 ```sh
 git submodule update --init
-uv sync --group test --group dev    # builds the library
-uv run pytest                       # run the tests
-uv run ruff check --fix             # lint
-uv run ruff format                  # format
+uv sync --group test --group dev           # builds the library
+uv run pytest                              # run the tests
+uv run --only-group dev ruff check --fix   # lint
+uv run --only-group dev ruff format        # format
 ```
 
 CI runs the other checks (actionlint, zizmor, ...), and autofix.ci commits what

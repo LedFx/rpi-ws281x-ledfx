@@ -103,8 +103,8 @@ extend-exclude = ["ext/*"]
 select = ["E4", "E7", "E9", "F"]
 
 [tool.ruff.format]
-# Upstream's examples stay as they are.
-exclude = ["examples/*"]
+# Upstream's examples stay as they are. Markdown too: CI formats only Python files.
+exclude = ["examples/*", "*.md"]
 
 
 [[tool.release-ci.targets]]

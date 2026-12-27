@@ -77,17 +77,18 @@ job refuses a tag that does not match the version in pyproject.toml.
 
 ## Local checks
 
-With [mise](https://mise.jdx.dev) installed:
+With [mise](https://mise.jdx.dev) installed (`mise exec --` runs its uv, also
+where mise isn't activated in your shell):
 
 ```sh
 git submodule update --init
 mise install
 mise run check
 python3 ci/test_shared_release.py
-uv build
-uv venv
-uv pip install dist/*.whl --group test
-uv run --no-project pytest tests
+mise exec -- uv build
+mise exec -- uv venv --clear
+mise exec -- uv pip install dist/*.whl --group test
+mise exec -- uv run --no-project pytest tests
 ```
 
 ## Repository settings
