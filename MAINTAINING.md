@@ -9,12 +9,13 @@ submodule `ext/rpi_ws281x` and never patched.
 
 | What | How | Who acts |
 | --- | --- | --- |
-| GitHub Actions, uv.lock, Python deps, prek hooks | Renovate, from the org preset `github>LedFx/renovate-config`. Non-majors automerge on green CI after 14 days; majors wait 30 days and need a person. | Renovate; majors reviewed by a maintainer |
+| GitHub Actions, uv.lock, Python deps, the tools in mise.toml | Renovate, from the org preset `github>LedFx/renovate-config`. Non-majors automerge on green CI after 14 days; majors wait 30 days and need a person. | Renovate; majors reviewed by a maintainer |
 | release-ci (wheel plan, publication) | Renovate offers each release at once, never automerged. All pins in `build.yml` name the same commit, v0.5.0 or newer: older ones refuse `py3-none` platform wheels. | Maintainer reviews |
 | C library | Renovate's git-submodules manager on `ext/rpi_ws281x`, which follows `master` by commit. Never automerged (see below). | Maintainer reviews |
 | Upstream fork | Renovate bumps the marker below when `rpi-ws281x/rpi-ws281x-python` moves. The PR is the prompt to review upstream. Never automerged. | Maintainer reviews |
 | New Python releases | Nothing to rebuild: the `py3-none` wheels already install on new versions. Add the version to `[tool.cibuildwheel] build` so CI tests the same wheel on it. | Maintainer |
-| Lint and workflow security | prek (ruff, actionlint, zizmor, ...) on every PR and weekly; autofix.ci pushes what it can fix. | CI, autofix.ci |
+| Shared checks | Renovate bumps the commit of [LedFx/.github](https://github.com/LedFx/.github) in `hk.pkl` and `autofix.yml`. Never automerged: what is there runs in every LedFx repository. | Maintainer reviews |
+| Lint and workflow security | hk (ruff, actionlint, zizmor, ...) on every PR and weekly; autofix.ci pushes what it can fix. | CI, autofix.ci |
 | Releases | release-please keeps a release PR open. | Maintainer merges it |
 
 In a bump of the C library, check `src/shim/rpiws.c` against the new code. It
@@ -76,14 +77,18 @@ job refuses a tag that does not match the version in pyproject.toml.
 
 ## Local checks
 
+With [mise](https://mise.jdx.dev) installed (`mise exec --` runs its uv, also
+where mise isn't activated in your shell):
+
 ```sh
 git submodule update --init
-uv run --only-group dev prek run --all-files
+mise install
+mise run check
 python3 ci/test_shared_release.py
-uv build
-uv venv
-uv pip install dist/*.whl --group test
-uv run --no-project pytest tests
+mise exec -- uv build
+mise exec -- uv venv --clear
+mise exec -- uv pip install dist/*.whl --group test
+mise exec -- uv run --no-project pytest tests
 ```
 
 ## Repository settings

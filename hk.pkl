@@ -1,0 +1,4 @@
+amends "hk:/git/github.com/LedFx/.github@40b4482e7427546a9646de5610f90c3120373cf9/hk/base.pkl"
+
+// The submodule and upstream's changelog stay byte for byte.
+exclude = List("ext/**", "CHANGELOG-upstream.txt")

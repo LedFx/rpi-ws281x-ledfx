@@ -156,11 +156,33 @@ The Python wrapper is under the [BSD 2-Clause license](https://github.com/LedFx/
 
 You need [uv](https://docs.astral.sh/uv/) and a C compiler. The tests run the real C code on fake hardware, so any Linux PC will do.
 
+With uv alone:
+
 ```sh
 git submodule update --init
-uv sync --group test
-uv run pytest
-uv run prek run --all-files
+uv sync --group test --group dev           # builds the library
+uv run pytest                              # run the tests
+uv run --only-group dev ruff check --fix   # lint
+uv run --only-group dev ruff format        # format
 ```
+
+CI runs the other checks (actionlint, zizmor, ...), and autofix.ci commits what
+it can repair to your pull request.
+
+To run all of them yourself, install [mise](https://mise.jdx.dev). It provides
+uv and the other tools, in the versions that CI uses:
+
+```sh
+git submodule update --init
+mise install
+mise run setup                      # the same uv sync as above
+mise run check                      # ruff, actionlint, zizmor, ...
+mise run fix                        # repairs what can be repaired
+mise run test                       # the same pytest as above
+mise exec -- hk install --mise      # optional: git checks each commit
+```
+
+The checks run in [hk](https://hk.jdx.dev), which has no build for Intel Macs.
+There, `check` and `fix` don't work: leave those checks to CI.
 
 See [MAINTAINING.md](https://github.com/LedFx/rpi-ws281x-ledfx/blob/main/MAINTAINING.md) for releases and updates.
