@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=80"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rpi-ws281x-ledfx"
+version = "5.0.0"
+description = "Userspace Raspberry Pi PWM/PCM/SPI library for SK6812 and WS281X LEDs."
+requires-python = ">=3.11"
+license = "BSD-2-Clause AND BSD-3-Clause"
+license-files = ["LICENSE", "ext/rpi_ws281x/LICENSE"]
+authors = [
+    { name = "LedFx" },
+    { name = "Jeremy Garff", email = "jer@jers.net" },
+    { name = "Phil Howard", email = "phil@pimoroni.com" },
+]
+
+[dependency-groups]
+test = ["pytest"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+namespaces = false
+
+[tool.setuptools.package-data]
+"*" = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
