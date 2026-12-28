@@ -107,6 +107,47 @@ def _job(workflow: str, name: str) -> str:
     return re.split(r"(?m)^  (?=\S)", body, maxsplit=1)[0]
 
 
+def test_armv7l_gets_qemu_only_where_the_runner_needs_it(tmp_path: Path) -> None:
+    """Registered QEMU takes precedence over a processor that runs 32-bit Arm."""
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    (runner,) = (
+        row["runner"]
+        for row in config["tool"]["release-ci"]["targets"]
+        if row["arch"] == "armv7l"
+    )
+    assert runner == "ubuntu-24.04-arm"
+    workflow = (ROOT / ".github/workflows/build.yml").read_text()
+    steps = _job(workflow, "build_wheels").split("\n      - ")
+    (check,) = (n for n, step in enumerate(steps) if "id: aarch32" in step)
+    (qemu,) = (n for n, step in enumerate(steps) if "setup-qemu-action@" in step)
+    (build,) = (n for n, step in enumerate(steps) if "cibuildwheel" in step)
+    assert check < qemu < build
+    condition = re.compile(r"(?m)^        if: (.+)$")
+    armv7l = "matrix.arch == 'armv7l'"
+    needed = "steps.aarch32.outputs.native != 'true'"
+    assert condition.findall(steps[check]) == [armv7l]
+    assert condition.findall(steps[qemu]) == [f"{armv7l} && {needed}"]
+
+    script = textwrap.dedent(steps[check].split("run: |\n", 1)[1])
+    assert "docker run --rm --platform linux/arm/v7 " in script
+    docker = tmp_path / "docker"
+    outputs = tmp_path / "outputs"
+    for status, native in ((0, "true"), (1, "false")):
+        docker.write_text(f"#!/bin/sh\nexit {status}\n")
+        docker.chmod(0o755)
+        outputs.write_text("")
+        subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", script],
+            env={
+                **os.environ,
+                "PATH": f"{tmp_path}:{os.environ['PATH']}",
+                "GITHUB_OUTPUT": str(outputs),
+            },
+            check=True,
+        )
+        assert outputs.read_text() == f"native={native}\n"
+
+
 def test_upload_sidecars_leave_frozen_inputs_unchanged(tmp_path: Path) -> None:
     workflow = (ROOT / ".github/workflows/build.yml").read_text()
     match = re.search(
@@ -243,5 +284,7 @@ if __name__ == "__main__":
     test_pyproject_keeps_native_portable_matrix()
     with TemporaryDirectory() as directory:
         test_upload_sidecars_leave_frozen_inputs_unchanged(Path(directory))
+    with TemporaryDirectory() as directory:
+        test_armv7l_gets_qemu_only_where_the_runner_needs_it(Path(directory))
     test_ci_passed_needs_every_planned_job_to_succeed()
-    print("4 shared publication contracts passed")
+    print("5 shared publication contracts passed")

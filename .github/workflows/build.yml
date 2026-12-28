@@ -177,8 +177,21 @@ jobs:
           persist-credentials: false
           submodules: true
 
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      # Most of GitHub's arm64 runners execute 32-bit Arm code themselves, some
+      # fail with "exec format error". QEMU is registered only on those: it
+      # would take precedence over the processor, and is about five times slower.
+      - name: Check for native 32-bit Arm
+        id: aarch32
         if: matrix.arch == 'armv7l'
+        run: |
+          if docker run --rm --platform linux/arm/v7 debian:trixie-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad true; then
+            echo "native=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "native=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: QEMU (armv7l)
+        if: matrix.arch == 'armv7l' && steps.aarch32.outputs.native != 'true'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: arm
 
@@ -278,6 +291,8 @@ jobs:
 
   # A Pi Zero or Pi 1 is ARMv6, which gets no wheel. Alpine is the image used
   # for it; its musl also checks that the sources build without glibc.
+  # Always under QEMU: ARMv6 code has memory barriers (CP15) that an ARMv8
+  # processor may refuse, and then it depends on the arm64 runner's kernel.
   build_armv6l:
     needs: [plan, build_sdist]
     if: >-
