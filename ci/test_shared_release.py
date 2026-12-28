@@ -239,14 +239,28 @@ def test_ci_passed_needs_every_planned_job_to_succeed() -> None:
     assert listed is not None
     assert set(listed.group(1).split(", ")) == set(full)
 
-    everything = {"version_only": ""}
-    release_bump = {**full, **dict.fromkeys(builds, "skipped")}
+    def planned(*names: str) -> tuple[dict[str, str], dict[str, str]]:
+        plan = {job: "true" if job in names else "false" for job in ("lint", *builds)}
+        results = {job: "success" if job in names else "skipped" for job in plan}
+        return plan, {"plan": "success", **results}
+
+    everything, full = planned("lint", *builds)
+    version_only = planned("lint")
     for plan, results in (
         (everything, full),
-        ({"version_only": "true"}, release_bump),
+        version_only,
+        planned("lint", "build_sdist"),  # the merge queue
+        planned(*builds),  # main after the queue
+        planned(),  # a version-only release, main after the queue
     ):
         passed, output = _ci_passed(plan, results)
         assert passed, output
+    # A job the plan left out must not have run.
+    for name in builds:
+        passed, output = _ci_passed(
+            version_only[0], {**version_only[1], name: "success"}
+        )
+        assert not passed, output
 
     # A job that never ran is not a pass, such as when no hosted runner took it.
     for name in full:
@@ -255,7 +269,7 @@ def test_ci_passed_needs_every_planned_job_to_succeed() -> None:
             assert not passed, output
     for result in ("skipped", "failure"):
         passed, output = _ci_passed(
-            {"version_only": "true"}, {**release_bump, "lint": result}
+            version_only[0], {**version_only[1], "lint": result}
         )
         assert not passed, output
     # A failed plan has no outputs, so everything looks planned.

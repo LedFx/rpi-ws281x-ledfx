@@ -5,6 +5,7 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  merge_group: # an entry of main's merge queue
   # Weekly run: wheel tests install the newest NumPy/pytest, so this catches
   # dependency drift between releases, and the lint job asks for new faults in
   # the actions.
@@ -15,21 +16,35 @@ on:
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Each push to main has a group of its own: a newer run replaces a waiting
+  # one, and after the merge queue it would not run that one's jobs.
+  group: >-
+    ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'push' &&
+    github.ref == 'refs/heads/main' && github.sha || '' }}
   # Never cancel main or tag runs: tags publish.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# The plan job answers for each job whether this run needs it. A version-only
+# release builds nothing on main. All wheels are ARM, so the merge queue builds
+# none: it runs lint and the sdist job, which compiles from source and tests on
+# x86_64. The push to main of a commit the queue tested builds the wheels and
+# tests ARMv6. Pull requests, tags, the weekly and the manual run run everything.
 jobs:
   plan:
     name: Plan native wheels
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read # the merge queue's run on a commit pushed to main
       contents: read
     outputs:
-      matrix: ${{ steps.wheels.outputs.matrix }}
+      # One for each job, under the job's own name.
+      lint: ${{ steps.plan.outputs.lint }}
+      build_wheels: ${{ steps.plan.outputs.build_wheels }}
+      build_sdist: ${{ steps.plan.outputs.build_sdist }}
+      build_armv6l: ${{ steps.plan.outputs.build_armv6l }}
+      matrix: ${{ steps.wheels.outputs.matrix }} # build_wheels
       wheel-plan: ${{ steps.wheels.outputs.wheel-plan }}
-      version_only: ${{ steps.version_scope.outputs.version-only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,11 +88,54 @@ jobs:
             git merge-base --is-ancestor "$GITHUB_SHA" origin/main
           fi
 
+      - name: Plan the jobs
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          EVENT: ${{ github.event_name }}
+          AFTER: ${{ github.sha }}
+          VERSION_ONLY: ${{ steps.version_scope.outputs.version-only }}
+        run: |
+          builds=true
+          [ "$VERSION_ONLY" != true ] || builds=false # no answer means no
+          lint=true
+          build_wheels=$builds
+          build_sdist=$builds
+          build_armv6l=$builds
+
+          if [[ "$EVENT" == merge_group ]]; then
+            build_wheels=false build_armv6l=false
+          elif [[ "$EVENT" == push && "$REF" == refs/heads/main ]]; then
+            # The queue's run on this very commit. Its "CI passed", not the
+            # run's conclusion: the queue merges as soon as that check is green.
+            queue_run=$(gh api -X GET "repos/$REPO/actions/workflows/build.yml/runs" -f head_sha="$AFTER" -f event=merge_group \
+              --jq '.workflow_runs[0].id // empty') || queue_run=
+            if [ -n "$queue_run" ] && passed=$(gh api --paginate "repos/$REPO/actions/runs/$queue_run/jobs" \
+                  --jq '.jobs[] | select(.name == "CI passed" and .conclusion == "success") | .id') && [ -n "$passed" ]; then
+              echo "::notice::The merge queue tested this commit in run $queue_run"
+              # What it left out. build_sdist stays: build_armv6l takes its
+              # artifact.
+              lint=false
+            fi
+          fi
+
+          jobs=("lint=$lint" "build_wheels=$build_wheels" "build_sdist=$build_sdist"
+            "build_armv6l=$build_armv6l")
+          printf '%s\n' "${jobs[@]}" >> "$GITHUB_OUTPUT"
+          echo "### Plan: ${jobs[*]}" >> "$GITHUB_STEP_SUMMARY"
+
   # Fast lint gate before any build spend: the checks contributors run locally
   # (`mise run check`), zizmor and actionlint included.
   # autofix.ci runs in parallel and pushes fixes; its push re-runs this.
+  # Main after the merge queue skips it and still builds, so the jobs that need
+  # it ask for its success, or that the plan left it out. Not !failure(): a job
+  # that no runner took ends as cancelled.
   lint:
     name: Lint
+    needs: plan
+    if: needs.plan.outputs.lint == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -101,7 +159,10 @@ jobs:
 
   build_wheels:
     needs: [plan, lint]
-    if: needs.plan.outputs.version_only != 'true'
+    if: >-
+      !cancelled() &&
+      (needs.lint.result == 'success' || needs.plan.outputs.lint == 'false') &&
+      needs.plan.outputs.build_wheels == 'true'
     timeout-minutes: 60
     name: Build wheels on ${{ matrix.runner }} ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
@@ -157,7 +218,10 @@ jobs:
 
   build_sdist:
     needs: [plan, lint]
-    if: needs.plan.outputs.version_only != 'true'
+    if: >-
+      !cancelled() &&
+      (needs.lint.result == 'success' || needs.plan.outputs.lint == 'false') &&
+      needs.plan.outputs.build_sdist == 'true'
     timeout-minutes: 30
     name: Build and test source distribution
     runs-on: ubuntu-latest
@@ -231,7 +295,9 @@ jobs:
   # processor may refuse, and then it depends on the arm64 runner's kernel.
   build_armv6l:
     needs: [plan, build_sdist]
-    if: needs.plan.outputs.version_only != 'true'
+    if: >-
+      !cancelled() && needs.build_sdist.result == 'success' &&
+      needs.plan.outputs.build_armv6l == 'true'
     timeout-minutes: 30
     name: Build from source on ARMv6 (Pi Zero, Pi 1)
     runs-on: ubuntu-latest
@@ -256,7 +322,7 @@ jobs:
           '
 
   # The one check branch protection requires. Every gating job belongs in
-  # needs and in the script's list of what the plan runs; its name must never
+  # needs and has a plan output of its own name; this check's name must never
   # change.
   #
   # It compares each job with the plan, not only with "failure" and
@@ -276,16 +342,8 @@ jobs:
         run: |
           report=$(jq -r '
             .plan.outputs as $plan
-            | ($plan.version_only != "true") as $builds
-            | {
-                plan: true,
-                lint: true,
-                build_wheels: $builds,
-                build_sdist: $builds,
-                build_armv6l: $builds
-              } as $planned
             | to_entries[]
-            | (if $planned[.key] == false then "skipped" else "success" end) as $want
+            | (if $plan[.key] == "false" then "skipped" else "success" end) as $want
             | "\(if .value.result == $want then "ok" else "BAD" end) \(.key): \(.value.result), expected \($want)"
           ' <<< "$NEEDS")
           echo "$report"
