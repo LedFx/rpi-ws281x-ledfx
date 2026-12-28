@@ -42,14 +42,16 @@ times as long. The ARMv6 build always runs under QEMU.
 ## What CI runs
 
 Pull requests, tags, the weekly schedule and manual runs run everything: lint,
-every wheel, the sdist and the ARMv6 build. A release PR that changes only the
-version and changelog builds nothing on `main`.
+every wheel, the sdist and the ARMv6 build. The exception is a release PR that
+changes only the version and changelog: it builds nothing, on the PR, in the
+merge queue or on `main`, and neither does a change to the changelog alone. The
+release's tag builds everything.
 
-With a merge queue on `main`, a PR's own checks stay the full test. The queue
-runs less: lint and the sdist job, which compiles from source and tests on
-x86_64. It builds no wheels, as all of them are ARM. The push to `main` of a
-commit the queue tested runs the wheels, the sdist and the ARMv6 build. So a
-failure there shows on `main`, after the merge.
+With a merge queue on `main`, a PR still runs as above. The queue runs less:
+lint and the sdist job, which compiles from source and tests on x86_64. It
+builds no wheels, as all of them are ARM. The push to `main` of a commit the
+queue tested runs the wheels, the sdist and the ARMv6 build (for a release,
+nothing). So a failure there shows on `main`, after the merge.
 
 ## Syncing upstream
 
