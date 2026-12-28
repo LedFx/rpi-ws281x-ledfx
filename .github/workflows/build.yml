@@ -24,11 +24,13 @@ concurrency:
   # Never cancel main or tag runs: tags publish.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# The plan job answers for each job whether this run needs it. A version-only
-# release builds nothing on main. All wheels are ARM, so the merge queue builds
-# none: it runs lint and the sdist job, which compiles from source and tests on
-# x86_64. The push to main of a commit the queue tested builds the wheels and
-# tests ARMv6. Pull requests, tags, the weekly and the manual run run everything.
+# The plan job answers for each job whether this run needs it. A release's
+# version bump builds nothing, on a pull request, in the merge queue or on main,
+# and neither does a change to the changelog alone. All wheels are ARM, so the
+# merge queue builds none: it runs lint and the sdist job, which compiles from
+# source and tests on x86_64. The push to main of a commit the queue tested
+# builds the wheels and tests ARMv6. Other pull requests, the weekly run, manual
+# runs and every tag run everything.
 jobs:
   plan:
     name: Plan native wheels
@@ -58,9 +60,9 @@ jobs:
           install_args: uv
           cache: false
       - id: wheels
-        uses: LedFx/release-ci/actions/plan@5c45af336e5867d40861de082120703d40c416a1 # v0.5.0
+        uses: LedFx/release-ci/actions/plan@1bed663727b7594455291a8c983126d02c821aa5 # v0.6.0
       - id: version_scope
-        uses: LedFx/release-ci/actions/version-scope@5c45af336e5867d40861de082120703d40c416a1 # v0.5.0
+        uses: LedFx/release-ci/actions/version-scope@1bed663727b7594455291a8c983126d02c821aa5 # v0.6.0
         with:
           package-name: rpi-ws281x-ledfx
           versioned-manifests: |
@@ -397,7 +399,7 @@ jobs:
         id: prepare
         env:
           GH_TOKEN: ${{ steps.release-token.outputs.token }}
-        uses: LedFx/release-ci/actions/release@5c45af336e5867d40861de082120703d40c416a1 # v0.5.0
+        uses: LedFx/release-ci/actions/release@1bed663727b7594455291a8c983126d02c821aa5 # v0.6.0
         with:
           phase: prepare
           project: release-tools
@@ -416,7 +418,7 @@ jobs:
         id: upload
         env:
           GH_TOKEN: ${{ steps.release-token.outputs.token }}
-        uses: LedFx/release-ci/actions/release@5c45af336e5867d40861de082120703d40c416a1 # v0.5.0
+        uses: LedFx/release-ci/actions/release@1bed663727b7594455291a8c983126d02c821aa5 # v0.6.0
         with:
           phase: check-upload
           project: release-tools
@@ -438,7 +440,7 @@ jobs:
       - name: Verify provenance and finalize existing GitHub draft
         env:
           GH_TOKEN: ${{ steps.release-token.outputs.token }}
-        uses: LedFx/release-ci/actions/release@5c45af336e5867d40861de082120703d40c416a1 # v0.5.0
+        uses: LedFx/release-ci/actions/release@1bed663727b7594455291a8c983126d02c821aa5 # v0.6.0
         with:
           phase: finalize
           project: release-tools
