@@ -74,6 +74,8 @@ marks a breaking change. A C library bump that needs a release takes a
 
 To retry a failed release, re-run the failed jobs of the tag's CI run. The plan
 job refuses a tag that does not match the version in pyproject.toml.
+If the lint job names a fault in an action that became known after the tag, running it
+again doesn't help: update the action on `main` and release a new version.
 
 ## Local checks
 
