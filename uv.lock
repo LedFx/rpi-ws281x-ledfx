@@ -307,7 +307,7 @@ wheels = [
 
 [[package]]
 name = "rpi-ws281x-ledfx"
-version = "5.0.0"
+version = "5.1.0"
 source = { editable = "." }
 
 [package.dev-dependencies]
