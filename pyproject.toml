@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "rpi-ws281x-ledfx"
 # Bumped by release-please (release-please-config.json); do not edit by hand.
-version = "5.0.0"
+version = "5.1.0"
 description = "Drive WS281x and SK6812 LEDs from a Raspberry Pi, with wheels for every Python 3.11+ (LedFx fork of rpi_ws281x)"
 readme = "README.md"
 requires-python = ">=3.11"
