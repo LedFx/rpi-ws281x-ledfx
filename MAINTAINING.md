@@ -35,6 +35,10 @@ of those. Since nothing is compiled against Python, one `py3-none` wheel for
 each platform (aarch64 and armv7l, glibc) serves every Python. ARMv6 builds
 from the sdist, which needs only setuptools and a C compiler.
 
+CI builds the armv7l wheel on GitHub's arm64 runners. Most of them execute
+32-bit Arm code themselves. On the others the job sets up QEMU and takes a few
+times as long. The ARMv6 build always runs under QEMU.
+
 ## Syncing upstream
 
 Last reviewed upstream commit (Renovate updates this line):

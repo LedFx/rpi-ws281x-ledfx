@@ -112,8 +112,9 @@ platform = "linux"
 arch = "aarch64"
 runner = "ubuntu-24.04-arm"
 
-# 32-bit Raspberry Pi OS (armhf), built under QEMU
+# 32-bit Raspberry Pi OS (armhf). Most arm64 runners execute 32-bit Arm code
+# themselves; build.yml sets up QEMU on those that don't.
 [[tool.release-ci.targets]]
 platform = "linux"
 arch = "armv7l"
-runner = "ubuntu-latest"
+runner = "ubuntu-24.04-arm"
