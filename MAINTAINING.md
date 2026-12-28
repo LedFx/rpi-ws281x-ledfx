@@ -35,6 +35,18 @@ of those. Since nothing is compiled against Python, one `py3-none` wheel for
 each platform (aarch64 and armv7l, glibc) serves every Python. ARMv6 builds
 from the sdist, which needs only setuptools and a C compiler.
 
+## What CI runs
+
+Pull requests, tags, the weekly schedule and manual runs run everything: lint,
+every wheel, the sdist and the ARMv6 build. A release PR that changes only the
+version and changelog builds nothing on `main`.
+
+With a merge queue on `main`, a PR's own checks stay the full test. The queue
+runs less: lint and the sdist job, which compiles from source and tests on
+x86_64. It builds no wheels, as all of them are ARM. The push to `main` of a
+commit the queue tested runs the wheels, the sdist and the ARMv6 build. So a
+failure there shows on `main`, after the merge.
+
 ## Syncing upstream
 
 Last reviewed upstream commit (Renovate updates this line):
@@ -66,7 +78,11 @@ marks a breaking change. A C library bump that needs a release takes a
 1. release-please keeps a `chore(main): release X.Y.Z` PR open with the version
    bump (pyproject.toml, uv.lock) and CHANGELOG.md. Edit its notes in the PR if
    needed.
-2. Merge it. release-please tags `vX.Y.Z` and creates a draft GitHub release.
+2. Merge it. With the
+   [merge queue](https://github.com/LedFx/.github/blob/main/docs/merge-queue.md),
+   add it when the queue is empty: what is queued ahead of it would be in the
+   release but not in its notes. release-please tags `vX.Y.Z` and creates a
+   draft GitHub release.
 3. The tag runs CI (`build.yml`): it builds and tests the wheels and the sdist,
    publishes to PyPI through trusted publishing (with attestations) from the
    `pypi` environment, then attaches the files to the draft release and
@@ -100,8 +116,12 @@ These live in GitHub, not in this repo. Renovate's automerge relies on them:
 - Ruleset `main`: changes go through PRs (no approval needed), no force pushes
   or deletion, and the required checks (from GitHub Actions only) are
   `CI passed` and `Conventional PR title`. Repo admins can bypass it on a PR.
-  Never rename `CI passed`; add new gating jobs to its `needs` and to the list
-  in its script.
+  Never rename `CI passed`; add new gating jobs to its `needs`, each with a
+  plan output of its own name. It is green only when every job the plan asked
+  for succeeded.
+- [Merge queue](https://github.com/LedFx/.github/blob/main/docs/merge-queue.md):
+  with it on `main`, a green PR is added to the queue (**Merge when ready**)
+  and merges once both required checks pass there too.
 - Merges: squash only, with the PR title as the commit message.
 - `pypi` environment: deploys from `v*` tags only. PyPI's trusted publisher
   names this environment and `build.yml`.
